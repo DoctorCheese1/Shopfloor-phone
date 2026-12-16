@@ -106,7 +106,10 @@
   <section class="card">
     <h2>Scan the tester</h2>
     <div class="row">
-      <label class="btn" style="text-align:center;font-size:18px;padding:16px">Photo of tester screen
+      <button class="btn" id="liveBtn" style="font-size:18px;padding:16px">Live scan tester screen</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label class="btn ghost" style="text-align:center">Take a photo instead
         <input id="photo" type="file" accept="image/*" capture="environment" hidden>
       </label>
     </div>
@@ -116,7 +119,7 @@
       <div class="row" id="scanConfirm" style="display:none;margin-top:8px"><button class="btn" id="scanUse"></button><button class="btn ghost" id="scanSkip">Don't use</button></div>
     </div>
     <p class="hint" id="scanTarget"></p>
-    <p class="hint">Reads the <b>Pk Load</b> number off the green display and puts it in the next empty box (or the box you tapped). Fill the photo with the display, hold the phone straight, avoid glare. Always compare the number with the picture.</p>
+    <p class="hint">Point the camera at the green display: it reads the <b>Pk Load</b> number by itself and puts it in the next empty box (or the box you tapped). Get close, hold the phone straight, avoid glare. Always compare the number with the picture.</p>
   </section>
 
   <section class="card">
@@ -141,6 +144,15 @@
     </label>
   </div>
   <div class="row"><button class="btn ghost" id="scanCancel">Cancel</button></div>
+</div>
+
+<div id="liveSheet" class="sheet" style="background:#000;color:#fff;padding:0">
+  <video id="liveVideo" playsinline muted style="width:100%;flex:1;min-height:0;object-fit:contain;background:#000"></video>
+  <div style="width:100%;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:#111">
+    <div id="liveTarget" style="font-size:14px;opacity:.8"></div>
+    <div id="liveRead" style="font-size:26px;font-weight:700;min-height:36px;margin:4px 0">Looking for the display…</div>
+    <div class="row" style="margin-top:8px"><button class="btn ghost" id="liveCancel">Cancel</button></div>
+  </div>
 </div>
 
 <div id="sendSheet" class="sheet">
@@ -13135,14 +13147,9 @@ var PkLoadReader = (function () {
     var t = scanTargetBox();
     $('scanTarget').textContent = t ? 'Next photo goes to: cavity ' + t.getAttribute('data-c') + ' · S' + (+t.getAttribute('data-i') + 1) : 'All boxes are full.';
   }
-  $('photo').addEventListener('change', function () {
-    var file = this.files && this.files[0]; this.value = '';
-    if (!file) return;
-    var msg = $('scanMsg'); $('scanResult').style.display = 'block'; msg.className = ''; msg.textContent = 'Reading…'; $('scanConfirm').style.display = 'none';
-    var img = new Image();
-    img.onload = function () {
-      var r; try { r = PkLoadReader.read(img); } catch (e) { r = { ok: false, reason: 'error' }; }
-      URL.revokeObjectURL(img.src);
+  var lastScanned = null; // last value entered from the camera, to catch scanning the same test twice
+  function showRead(r) {
+    var msg = $('scanMsg'); $('scanResult').style.display = 'block'; $('scanConfirm').style.display = 'none';
       var cv = $('scanCrop');
       if (r.crop) { cv.width = r.crop.width; cv.height = r.crop.height; cv.getContext('2d').drawImage(r.crop, 0, 0); cv.style.display = 'block'; } else cv.style.display = 'none';
       if (!r.ok) {
@@ -13159,21 +13166,68 @@ var PkLoadReader = (function () {
       var med = others.length >= 3 ? others[others.length >> 1] : null, v = parseFloat(r.value);
       var odd = med != null && (v < med * 0.5 || v > med * 2);
       function place() {
-        setBox(target, r.value);
+        setBox(target, r.value); lastScanned = r.value;
         boxes().forEach(function (b) { b.parentElement.classList.remove('just'); });
         target.parentElement.classList.add('just');
         msg.className = 'ok'; msg.textContent = 'Pk Load ' + r.value + ' → ' + where;
         $('scanConfirm').style.display = 'none';
         lastFocus = null; showTarget();
       }
-      if (r.sure && !odd) { place(); return; }
+      var again = lastScanned !== null && r.value === lastScanned;
+      if (r.sure && !odd && !again) { place(); return; }
       // not confident, or far from the other readings: nothing is entered until you say so
       msg.className = 'warn';
-      msg.textContent = (odd ? 'Read ' + r.value + ', which is far from your other readings.' : 'Not a clear read. It looks like ' + r.value + '.') + ' Compare with the picture.';
+      msg.textContent = again ? 'Read ' + r.value + ', the same as the last one. Is this a new test, or is the old result still on the display?'
+        : (odd ? 'Read ' + r.value + ', which is far from your other readings.' : 'Not a clear read. It looks like ' + r.value + '.') + ' Compare with the picture.';
       $('scanConfirm').style.display = 'flex';
       $('scanUse').textContent = 'Use ' + r.value + ' for ' + where;
       $('scanUse').onclick = place;
       $('scanSkip').onclick = function () { $('scanConfirm').style.display = 'none'; msg.textContent = 'Nothing entered. Retake the photo or type the number.'; };
+  }
+
+  // ---------- live scan: watch the camera and take the number as soon as two looks in a row agree ----------
+  var liveStream = null, liveOn = false;
+  function stopLive() { liveOn = false; if (liveStream) { liveStream.getTracks().forEach(function (t) { t.stop(); }); liveStream = null; } $('liveVideo').srcObject = null; $('liveSheet').classList.remove('open'); }
+  $('liveCancel').addEventListener('click', stopLive);
+  $('liveBtn').addEventListener('click', function () {
+    var msg = $('scanMsg');
+    function noCam(why) { stopLive(); $('scanResult').style.display = 'block'; $('scanCrop').style.display = 'none'; $('scanConfirm').style.display = 'none'; msg.className = 'bad'; msg.textContent = why + ' Use "Take a photo instead".'; }
+    if (!scanTargetBox()) { noCam('All boxes are full.'); msg.textContent = 'All boxes are full.'; return; }
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { noCam('Live scan needs the page opened from its web address (https).'); return; }
+    var t = scanTargetBox();
+    $('liveTarget').textContent = 'Goes to cavity ' + t.getAttribute('data-c') + ' · S' + (+t.getAttribute('data-i') + 1);
+    $('liveRead').textContent = 'Looking for the display…'; $('liveRead').style.color = '#fff';
+    $('liveSheet').classList.add('open');
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }).then(function (st) {
+      liveStream = st; liveOn = true;
+      var v = $('liveVideo'); v.srcObject = st; v.play();
+      var prev = null, started = Date.now();
+      (function tick() {
+        if (!liveOn) return;
+        var r = null;
+        if (v.videoWidth) { try { r = PkLoadReader.read(v); } catch (e) { r = null; } }
+        if (r && r.ok) {
+          $('liveRead').textContent = 'Pk Load ' + r.value + (r.sure ? '' : ' ?'); $('liveRead').style.color = r.sure ? '#69f0ae' : '#ffd180';
+          if (r.sure && prev === r.value) { if (navigator.vibrate) navigator.vibrate(60); stopLive(); showRead(r); return; }
+          prev = r.sure ? r.value : null;
+        } else {
+          prev = null; $('liveRead').style.color = '#fff';
+          $('liveRead').textContent = !r || r.reason === 'no-lcd' ? 'Looking for the display…' : 'Display found. Hold steady, get closer…';
+        }
+        setTimeout(tick, 120);
+      })();
+    }).catch(function (e) { noCam(e && e.name === 'NotAllowedError' ? 'Camera permission was not given.' : 'Could not start the camera.'); });
+  });
+
+  $('photo').addEventListener('change', function () {
+    var file = this.files && this.files[0]; this.value = '';
+    if (!file) return;
+    var msg = $('scanMsg'); $('scanResult').style.display = 'block'; msg.className = ''; msg.textContent = 'Reading…'; $('scanConfirm').style.display = 'none';
+    var img = new Image();
+    img.onload = function () {
+      var r; try { r = PkLoadReader.read(img); } catch (e) { r = { ok: false, reason: 'error' }; }
+      URL.revokeObjectURL(img.src);
+      showRead(r);
     };
     img.onerror = function () { msg.className = 'bad'; msg.textContent = 'Could not open that photo.'; };
     img.src = URL.createObjectURL(file);
