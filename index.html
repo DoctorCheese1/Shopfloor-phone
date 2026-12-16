@@ -12911,7 +12911,7 @@ var PkLoadReader = (function () {
     store.cur = i; state = store.jobs[i]; lastFocus = null;
     $('jobName').value = state.name || ''; $('cavs').value = state.cavs; $('stations').value = state.stations; $('lsl').value = state.lsl || ''; $('order').value = state.order || ''; $('fillOrder').value = state.fill;
     $('scanResult').style.display = 'none';
-    render(); showLink(); showTarget(); save();
+    render(); showLink(); showTarget(); save(); ensureSub();
     var cur = document.querySelector('#jobs .cur'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }
 
@@ -13032,8 +13032,45 @@ var PkLoadReader = (function () {
   // ---------- PC link: scan the PC's QR, then send over the encrypted relay ----------
   function showLink() {
     var el = $('linkStatus');
-    if (state.link) { el.className = 'linked'; el.textContent = 'Linked to PC' + (state.order ? ' · order ' + state.order : ''); $('linkBtn').textContent = 'Scan the PC again (new order / new PC)'; }
+    if (state.link) { el.className = 'linked'; el.textContent = 'Linked to PC' + (state.order ? ' · order ' + state.order : '') + (window.EventSource ? ' · live' : ''); $('linkBtn').textContent = 'Scan the PC again (new order / new PC)'; }
     else { el.className = 'unlinked'; el.textContent = 'Not linked to a PC yet'; $('linkBtn').textContent = 'Link to PC (scan the QR on the PC)'; }
+  }
+  function applyInfo(info, link) { // set up the job for what the PC's Shopfloor screen shows
+    // which job is this PC's order? an existing job with that order, else this job if it is free, else a new job
+    var order = info.o ? String(info.o) : '', hit = -1;
+    if (order) store.jobs.forEach(function (j, i) { if (j.order === order) hit = i; });
+    var hasData = Object.keys(state.values).some(function (c) { return (state.values[c] || []).some(function (v) { return clean(v); }); });
+    if (hit >= 0) { store.cur = hit; state = store.jobs[hit]; }
+    else if (order && state.order && state.order !== order && hasData) { var nj = newJob(); nj.fill = state.fill; store.jobs.push(nj); store.cur = store.jobs.length - 1; state = nj; }
+    state.link = link;
+    if (info.o) state.order = String(info.o);
+    if (info.c) state.cavs = Math.max(1, Math.min(48, +info.c));
+    if (info.n) state.stations = Math.max(1, Math.min(3, +info.n));
+    if (info.l != null) state.lsl = String(info.l);
+    state.blocked = {}; (info.x || []).forEach(function (k) { state.blocked[k] = 1; });
+    showJob(store.cur);
+  }
+  function infoSig(j) { return JSON.stringify([j.order, j.cavs, j.stations, String(j.lsl || ''), Object.keys(j.blocked || {}).sort()]); }
+  // live updates: while the page is open it listens to the linked PC, so a new order, layout or greyed-out box shows up by itself
+  var sub = null, subTopic = null;
+  function ensureSub() {
+    var L = state.link;
+    if (!L || !window.EventSource) { if (sub) { sub.close(); sub = null; subTopic = null; } return; }
+    if (sub && subTopic === L.t) return;
+    if (sub) sub.close();
+    subTopic = L.t;
+    sub = new EventSource(L.r + '/' + L.t + '/sse');
+    sub.onopen = function () { fetch(L.r + '/' + L.t, { method: 'POST', body: TLLink.seal({ t: 'hello' }, L.k) }).catch(function () {}); };
+    sub.onmessage = function (e) {
+      var m, o; try { m = JSON.parse(e.data); o = m.message && TLLink.open(m.message, L.k); } catch (err) { return; }
+      if (!o || o.t !== 'cfg' || !o.info) return;
+      var i = o.info, want = JSON.stringify([i.o ? String(i.o) : state.order, i.c ? Math.max(1, Math.min(48, +i.c)) : state.cavs, i.n ? Math.max(1, Math.min(3, +i.n)) : state.stations, i.l != null ? String(i.l) : String(state.lsl || ''), (i.x || []).slice().sort()]);
+      var target = null; store.jobs.forEach(function (j) { if (i.o && j.order === String(i.o)) target = j; });
+      if (target === state && infoSig(state) === want) return; // nothing changed: don't disturb typing
+      if ($('liveSheet').classList.contains('open')) stopLive();
+      applyInfo(i, L);
+      $('linkStatus').textContent += ' · updated from the PC';
+    };
   }
   function applyLink(text) {
     text = String(text);
@@ -13042,19 +13079,7 @@ var PkLoadReader = (function () {
     if (text.indexOf('SFTLQ:') !== 0) return false;
     var info; try { info = JSON.parse(text.slice(6)); } catch (e) { return false; }
     if (!info.t || !info.k) return false;
-    // which job is this PC's order? an existing job with that order, else this job if it is free, else a new job
-    var order = info.o ? String(info.o) : '', hit = -1;
-    if (order) store.jobs.forEach(function (j, i) { if (j.order === order) hit = i; });
-    var hasData = Object.keys(state.values).some(function (c) { return (state.values[c] || []).some(function (v) { return clean(v); }); });
-    if (hit >= 0) { store.cur = hit; state = store.jobs[hit]; }
-    else if (order && state.order && state.order !== order && hasData) { var nj = newJob(); nj.fill = state.fill; store.jobs.push(nj); store.cur = store.jobs.length - 1; state = nj; }
-    state.link = { r: info.r || 'https://ntfy.sh', t: info.t, k: info.k };
-    if (info.o) state.order = String(info.o);
-    if (info.c) state.cavs = Math.max(1, Math.min(48, +info.c));
-    if (info.n) state.stations = Math.max(1, Math.min(3, +info.n));
-    if (info.l != null) state.lsl = String(info.l);
-    state.blocked = {}; (info.x || []).forEach(function (k) { state.blocked[k] = 1; });
-    showJob(store.cur);
+    applyInfo(info, { r: info.r || 'https://ntfy.sh', t: info.t, k: info.k });
     return true;
   }
   var scanStream = null, scanOn = false;
