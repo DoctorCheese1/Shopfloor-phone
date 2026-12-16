@@ -149,9 +149,15 @@
 <div id="liveSheet" class="sheet" style="background:#000;color:#fff;padding:0">
   <video id="liveVideo" playsinline muted style="width:100%;flex:1;min-height:0;object-fit:contain;background:#000"></video>
   <div style="width:100%;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:#111">
-    <div id="liveTarget" style="font-size:14px;opacity:.8"></div>
-    <div id="liveRead" style="font-size:26px;font-weight:700;min-height:36px;margin:4px 0">Looking for the display…</div>
-    <div class="row" style="margin-top:8px"><button class="btn ghost" id="liveCancel">Cancel</button></div>
+    <div id="liveTarget" style="font-size:15px;opacity:.85"></div>
+    <div id="liveRead" style="font-size:34px;font-weight:700;min-height:44px;margin:2px 0">Looking for the display…</div>
+    <div id="liveNote" style="font-size:15px;color:#ffd180;min-height:20px"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn" id="liveUse" style="display:none;flex:2;font-size:19px;padding:16px;background:#2e7d32"></button>
+      <button class="btn ghost" id="liveAgain" style="display:none">Rescan</button>
+      <button class="btn ghost" id="liveSame" style="display:none"></button>
+    </div>
+    <div class="row" style="margin-top:8px"><button class="btn ghost" id="liveCancel">Done</button></div>
   </div>
 </div>
 
@@ -13185,38 +13191,78 @@ var PkLoadReader = (function () {
       $('scanSkip').onclick = function () { $('scanConfirm').style.display = 'none'; msg.textContent = 'Nothing entered. Retake the photo or type the number.'; };
   }
 
-  // ---------- live scan: watch the camera and take the number as soon as two looks in a row agree ----------
+  // ---------- live scan: the number, any warning and the confirm button all stay on the camera screen ----------
+  function enterValue(target, value, crop) { // put a camera reading in a box and show it on the main page too
+    setBox(target, value); lastScanned = value;
+    boxes().forEach(function (b) { b.parentElement.classList.remove('just'); });
+    target.parentElement.classList.add('just');
+    var cv = $('scanCrop');
+    if (crop) { cv.width = crop.width; cv.height = crop.height; cv.getContext('2d').drawImage(crop, 0, 0); cv.style.display = 'block'; }
+    $('scanResult').style.display = 'block'; $('scanConfirm').style.display = 'none';
+    $('scanMsg').className = 'ok'; $('scanMsg').textContent = 'Pk Load ' + value + ' → cavity ' + target.getAttribute('data-c') + ' · S' + (+target.getAttribute('data-i') + 1);
+    lastFocus = null; showTarget();
+  }
   var liveStream = null, liveOn = false;
   function stopLive() { liveOn = false; if (liveStream) { liveStream.getTracks().forEach(function (t) { t.stop(); }); liveStream = null; } $('liveVideo').srcObject = null; $('liveSheet').classList.remove('open'); }
   $('liveCancel').addEventListener('click', stopLive);
   $('liveBtn').addEventListener('click', function () {
     var msg = $('scanMsg');
-    function noCam(why) { stopLive(); $('scanResult').style.display = 'block'; $('scanCrop').style.display = 'none'; $('scanConfirm').style.display = 'none'; msg.className = 'bad'; msg.textContent = why + ' Use "Take a photo instead".'; }
-    if (!scanTargetBox()) { noCam('All boxes are full.'); msg.textContent = 'All boxes are full.'; return; }
-    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { noCam('Live scan needs the page opened from its web address (https).'); return; }
-    var t = scanTargetBox();
-    $('liveTarget').textContent = 'Goes to cavity ' + t.getAttribute('data-c') + ' · S' + (+t.getAttribute('data-i') + 1);
-    $('liveRead').textContent = 'Looking for the display…'; $('liveRead').style.color = '#fff';
+    function noCam(why) { stopLive(); $('scanResult').style.display = 'block'; $('scanCrop').style.display = 'none'; $('scanConfirm').style.display = 'none'; msg.className = 'bad'; msg.textContent = why; }
+    if (!scanTargetBox()) { noCam('All boxes are full.'); return; }
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { noCam('Live scan needs the page opened from its web address (https). Use "Take a photo instead".'); return; }
+    var v = $('liveVideo'), read = $('liveRead'), note = $('liveNote'), use = $('liveUse'), again = $('liveAgain'), same = $('liveSame');
+    var locked = false, prev = null, allowSame = false, target = null;
+    function whereOf(t) { return 'cavity ' + t.getAttribute('data-c') + ' · S' + (+t.getAttribute('data-i') + 1); }
+    function scanning() { // back to looking
+      locked = false; prev = null; target = scanTargetBox();
+      use.style.display = again.style.display = same.style.display = 'none'; note.textContent = '';
+      if (!target) { stopLive(); msg.className = 'ok'; msg.textContent = 'All boxes are full. Press Send to PC.'; $('scanResult').style.display = 'block'; return; }
+      $('liveTarget').textContent = 'Next: ' + whereOf(target) + '  ·  ' + $('count').textContent;
+      read.textContent = 'Looking for the display…'; read.style.color = '#fff';
+      if (v.paused && v.srcObject) v.play();
+    }
+    function lock(r) { // freeze on the reading and ask
+      locked = true; v.pause(); if (navigator.vibrate) navigator.vibrate(60);
+      read.textContent = 'Pk Load ' + r.value; read.style.color = '#69f0ae';
+      var others = boxes().map(function (b) { return parseFloat(clean(b.value)); }).filter(isFinite).sort(function (p, q) { return p - q; });
+      var med = others.length >= 3 ? others[others.length >> 1] : null, val = parseFloat(r.value), lsl = parseFloat(clean(state.lsl)), notes = [];
+      if (med != null && (val < med * 0.5 || val > med * 2)) notes.push('Far from your other readings: check it.');
+      if (isFinite(lsl) && val < lsl) notes.push('Below LSL ' + lsl + '.');
+      if (lastScanned !== null && r.value === lastScanned) notes.push('Same number as the last one you entered.');
+      note.textContent = notes.join(' ');
+      use.textContent = 'Use for ' + whereOf(target); use.style.display = again.style.display = ''; same.style.display = 'none';
+      use.onclick = function () { enterValue(target, r.value, r.crop); allowSame = false; scanning(); };
+    }
+    again.onclick = scanning;
+    same.onclick = function () { allowSame = true; same.style.display = 'none'; prev = null; };
     $('liveSheet').classList.add('open');
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }).then(function (st) {
+    scanning();
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false }).then(function (st) {
       liveStream = st; liveOn = true;
-      var v = $('liveVideo'); v.srcObject = st; v.play();
-      var prev = null, started = Date.now();
+      v.srcObject = st; v.play();
       (function tick() {
         if (!liveOn) return;
-        var r = null;
-        if (v.videoWidth) { try { r = PkLoadReader.read(v); } catch (e) { r = null; } }
-        if (r && r.ok) {
-          $('liveRead').textContent = 'Pk Load ' + r.value + (r.sure ? '' : ' ?'); $('liveRead').style.color = r.sure ? '#69f0ae' : '#ffd180';
-          if (r.sure && prev === r.value) { if (navigator.vibrate) navigator.vibrate(60); stopLive(); showRead(r); return; }
-          prev = r.sure ? r.value : null;
-        } else {
-          prev = null; $('liveRead').style.color = '#fff';
-          $('liveRead').textContent = !r || r.reason === 'no-lcd' ? 'Looking for the display…' : 'Display found. Hold steady, get closer…';
+        if (!locked) {
+          var r = null;
+          if (v.videoWidth) { try { r = PkLoadReader.read(v); } catch (e) { r = null; } }
+          if (r && r.ok) {
+            if (r.sure && r.value === lastScanned && !allowSame) { // the result that was just entered is still on the display
+              read.textContent = 'Pk Load ' + r.value; read.style.color = '#90a4ae';
+              note.textContent = 'Already entered. Run the next test and the new number will be picked up.';
+              same.textContent = 'Enter ' + r.value + ' again'; same.style.display = ''; prev = null;
+            } else {
+              same.style.display = 'none'; note.textContent = r.sure ? '' : 'Not clear yet: hold steady, get closer.';
+              read.textContent = 'Pk Load ' + r.value + (r.sure ? '' : ' ?'); read.style.color = r.sure ? '#69f0ae' : '#ffd180';
+              if (r.sure && prev === r.value) lock(r); else prev = r.sure ? r.value : null;
+            }
+          } else {
+            prev = null; read.style.color = '#fff'; same.style.display = 'none'; note.textContent = '';
+            read.textContent = !r || r.reason === 'no-lcd' ? 'Looking for the display…' : 'Display found: get closer, hold steady…';
+          }
         }
         setTimeout(tick, 120);
       })();
-    }).catch(function (e) { noCam(e && e.name === 'NotAllowedError' ? 'Camera permission was not given.' : 'Could not start the camera.'); });
+    }).catch(function (e) { noCam((e && e.name === 'NotAllowedError' ? 'Camera permission was not given.' : 'Could not start the camera.') + ' Use "Take a photo instead".'); });
   });
 
   $('photo').addEventListener('change', function () {
